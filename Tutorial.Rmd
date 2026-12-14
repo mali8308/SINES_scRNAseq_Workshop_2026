@@ -1,0 +1,277 @@
+---
+---
+---
+
+# SINES scRNA-seq Workshop 2026
+
+**Maha Fatima Khan & Muhammad Ali**
+
+## 2026-12-18
+
+------------------------------------------------------------------------
+
+Load Seurat, the R package used here to store and analyze single-cell data. Startup messages are hidden to keep the notebook output tidy.
+
+-   `suppressPackageStartupMessages(expr)`: runs code while hiding package startup messages.
+-   `library(Seurat)`: loads Seurat so its functions are available.
+
+```{r}
+
+suppressPackageStartupMessages({
+library(Seurat)
+})
+```
+
+Read the gene-by-cell count matrix, then create a Seurat object to hold the data and its analysis results. Printing `pbmc` gives a brief summary of the object.
+
+-   `Read10X(data.dir = ...)`: reads a 10X Genomics count matrix.
+    -   `data.dir`: folder containing the input files (`./hg19/` means the `hg19` folder beside this notebook).
+-   `CreateSeuratObject(...)`: stores the counts and keeps cells and genes that meet minimum count rules.
+    -   `counts`: the matrix read into `pbmc_data`.
+    -   `project`: a name to identify this dataset.
+    -   `min.cells`: keep a gene only if it is detected in at least 3 cells.
+    -   `min.features`: keep a cell only if it has at least 200 detected genes.
+-   `pbmc`: displays a summary of the newly created object.
+
+```{r}
+
+pbmc_data = Read10X(data.dir = "./hg19/")
+
+pbmc = CreateSeuratObject(
+  counts = pbmc_data, 
+  project = "SINES_Workshop", 
+  min.cells = 3, 
+  min.features = 200
+)
+
+pbmc
+
+```
+
+## Quality Control
+
+Calculate the percentage of each cell's counts that come from mitochondrial genes. The result is added as cell metadata in a new column called `percent_mito`.
+
+-   `PercentageFeatureSet(object, pattern)`: calculates the percent of counts from matching genes for each cell.
+    -   `object`: the Seurat object, `pbmc`.
+    -   `pattern`: `"^MT-"` matches gene names that start with `MT-`.
+
+```{r}
+
+pbmc[["percent_mito"]] = PercentageFeatureSet(pbmc, pattern = "^MT-")
+
+```
+
+Compare quality-control measurements across cells with violin plots. Each violin shows how a measurement is distributed across the dataset.
+
+-   `VlnPlot(object, features, ncol, alpha)`: plots selected measurements as violins.
+    -   `object`: the Seurat object, `pbmc`.
+    -   `features`: detected genes (`nFeature_RNA`), total counts (`nCount_RNA`), and mitochondrial percent (`percent_mito`). `c()` combines their names into a vector.
+    -   `ncol`: arrange the plots in 3 columns.
+    -   `alpha`: set plot transparency to 0.15.
+
+```{r}
+
+VlnPlot(pbmc, features = c("nFeature_RNA", "nCount_RNA", "percent_mito"), ncol = 3, alpha = 0.15)
+
+```
+
+Remove cells outside the chosen quality-control limits. `subset()` keeps only cells for which all three conditions are true; `&` means “and.”
+
+-   `subset(x, subset)`: keeps cells that match a logical condition.
+    -   `x`: the Seurat object, `pbmc`.
+    -   `subset`: keep cells with more than 200 and fewer than 2,500 detected genes, and less than 5% mitochondrial counts.
+
+```{r}
+
+pbmc = subset(pbmc, subset = nFeature_RNA > 200 & nFeature_RNA < 2500 & percent_mito < 5)
+
+```
+
+## Dimensionality Reduction
+
+Normalize counts to make cells comparable, then scale each gene for downstream analysis. The normalized and scaled values are saved back into `pbmc`.
+
+-   `NormalizeData(object, normalization.method, scale.factor)`: normalizes counts per cell and log-transforms them.
+    -   `object`: the Seurat object, `pbmc`.
+    -   `normalization.method`: use `"LogNormalize"`, which divides by each cell's total, multiplies by the scale factor, then log-transforms.
+    -   `scale.factor`: use 10,000 as the target total per cell (`1e4` means 10,000).
+-   `rownames(x)`: gets the gene names (the matrix row names) from `pbmc` and stores them in `all_genes`.
+-   `ScaleData(object, features)`: centers and scales selected genes so they can be compared in later analyses.
+    -   `object`: the Seurat object, `pbmc`.
+    -   `features`: all gene names saved in `all_genes`.
+
+```{r}
+
+pbmc = NormalizeData(pbmc, normalization.method = "LogNormalize", scale.factor = 1e4)
+
+all_genes = rownames(pbmc)
+pbmc = ScaleData(pbmc, features = all_genes)
+
+```
+
+Select genes whose expression varies most across cells. These variable genes carry useful information for comparing cells.
+
+-   `FindVariableFeatures(object, selection.method, nfeatures)`: ranks genes by variability and records the selected genes.
+    -   `object`: the Seurat object, `pbmc`.
+    -   `selection.method`: use the `"vst"` method to estimate variability.
+    -   `nfeatures`: select the top 2,000 genes.
+
+```{r}
+
+pbmc = FindVariableFeatures(pbmc, selection.method = 'vst', nfeatures = 2000)
+
+```
+
+Run principal component analysis (PCA), which summarizes patterns across genes into a smaller set of dimensions called principal components.
+
+-   `VariableFeatures(object)`: returns the variable genes selected from `pbmc`.
+    -   `object`: the Seurat object, `pbmc`.
+-   `RunPCA(object, features)`: calculates PCA using the selected genes and stores the results in the object.
+    -   `object`: the Seurat object, `pbmc`.
+    -   `features`: the variable genes returned by `VariableFeatures()`.
+
+```{r}
+
+pbmc = RunPCA(pbmc, features = VariableFeatures(object = pbmc))
+
+```
+
+Plot cells using the first two principal components so you can inspect broad patterns in the PCA results.
+
+-   `DimPlot(object, reduction)`: plots cells using a stored dimensionality reduction.
+    -   `object`: the Seurat object, `pbmc`.
+    -   `reduction`: use the PCA results (`'pca'`).
+-   `NoLegend()`: removes the plot legend; it takes no arguments.
+-   `+`: adds the legend-removal setting to the plot.
+
+```{r}
+
+DimPlot(pbmc, reduction = 'pca') + NoLegend()
+
+```
+
+## Clustering
+
+Use an elbow plot to help choose how many principal components to use. Look for the bend where adding more components gives smaller gains.
+
+-   `ElbowPlot(object)`: plots the standard deviation of each principal component.
+    -   `object`: the Seurat object, `pbmc`.
+
+```{r}
+
+ElbowPlot(pbmc)
+
+```
+
+Build a graph of similar cells, then group connected cells into clusters. The updated cluster assignments are stored in `pbmc`.
+
+-   `FindNeighbors(object, dims)`: connects cells that are similar in the selected principal components.
+    -   `object`: the Seurat object, `pbmc`.
+    -   `dims`: use components 1 through 10 (`1:10`).
+-   `FindClusters(object, resolution)`: detects clusters from the neighbor graph.
+    -   `object`: the Seurat object, `pbmc`.
+    -   `resolution`: use 0.5; higher values generally produce more, smaller clusters.
+
+```{r}
+
+pbmc = FindNeighbors(pbmc, dims = 1:10)
+pbmc = FindClusters(pbmc, resolution = 0.5)
+
+```
+
+Create a UMAP layout that places similar cells near one another in a two-dimensional plot. UMAP is a visualization of the selected principal components.
+
+-   `RunUMAP(object, dims)`: calculates and stores the UMAP layout.
+    -   `object`: the Seurat object, `pbmc`.
+    -   `dims`: use principal components 1 through 10 (`1:10`).
+
+```{r}
+
+pbmc = RunUMAP(pbmc, dims = 1:10)
+
+```
+
+The table links each cluster to example marker genes and a suggested cell type. Marker genes are clues for naming clusters; these labels are the mapping used below.
+
+| Cluster ID | Example markers | Suggested cell type |
+|------------|-----------------|---------------------|
+| 0          | IL7R, CCR7      | Naive CD4+ T        |
+| 1          | CD14, LYZ       | CD14+ Mono          |
+| 2          | IL7R, S100A4    | Memory CD4+         |
+| 3          | MS4A1           | B                   |
+| 4          | CD8A            | CD8+ T              |
+| 5          | FCGR3A, MS4A7   | FCGR3A+ Mono        |
+| 6          | GNLY, NKG7      | NK                  |
+| 7          | FCER1A, CST3    | DC                  |
+| 8          | PPBP            | Platelet            |
+
+Replace numeric cluster IDs with readable cell-type labels. The labels are supplied in the same order as the current identity levels in `pbmc`.
+
+-   `c(...)`: combines the nine text labels into a vector; their order must match the cluster levels.
+-   `levels(x)`: gets the current identity levels from `pbmc`.
+    -   `x`: the Seurat object, `pbmc`.
+-   `names(new_cluster_ids) = levels(pbmc)`: names each label with its matching cluster ID.
+-   `RenameIdents(object, ...)`: replaces the current identity labels using the named mapping.
+    -   `object`: the Seurat object, `pbmc`.
+    -   `...`: the named vector `new_cluster_ids`, mapping old IDs to new labels.
+
+```{r}
+new_cluster_ids = c(
+  "Naive CD4 T", 
+  "CD14+ Mono", 
+  "Memory CD4 T",
+  "B", 
+  "CD8 T", 
+  "FCGR3A+ Mono", 
+  "NK", 
+  "DC", 
+  "Platelet"
+  )
+
+names(new_cluster_ids) = levels(pbmc)
+pbmc = RenameIdents(pbmc, new_cluster_ids)
+```
+
+Plot the cells in the UMAP layout and label each cluster with its new cell-type name.
+
+-   `DimPlot(object, reduction, label, pt.size)`: plots cells using a stored reduction.
+    -   `object`: the Seurat object, `pbmc`.
+    -   `reduction`: use the UMAP layout (`'umap'`).
+    -   `label`: show cluster names on the plot (`TRUE`).
+    -   `pt.size`: set each cell point's size to 0.5.
+-   `NoLegend()`: removes the plot legend; it takes no arguments.
+-   `+`: adds the legend-removal setting to the plot.
+
+```{r}
+DimPlot(pbmc, reduction = 'umap', label = TRUE, pt.size = 0.5) + NoLegend()
+```
+
+## Advanced visualizations
+
+### Which cells express specific genes?
+
+Show where selected genes are expressed across the cells. Each panel displays one gene, with color indicating its expression level.
+
+-   `FeaturePlot(object, features)`: colors cells by expression of the selected genes.
+    -   `object`: the Seurat object, `pbmc`.
+    -   `features`: plot MS4A1, GNLY, CD3E, CD14, FCER1A, FCGR3A, LYZ, PPBP, and CD8A. `c()` combines these gene names into a vector.
+
+```{r}
+
+FeaturePlot(pbmc, features = c("MS4A1", "GNLY", "CD3E", "CD14", "FCER1A", "FCGR3A", "LYZ", "PPBP", "CD8A"))
+
+```
+
+Compare expression of three genes across the annotated cell types. A violin shows the distribution of expression within each identity group.
+
+-   `VlnPlot(object, features, log)`: plots expression distributions by identity group.
+    -   `object`: the Seurat object, `pbmc`.
+    -   `features`: plot NKG7, PF4, and CD79A; `c()` combines these gene names into a vector.
+    -   `log`: use a log scale for expression (`TRUE`).
+
+```{r}
+
+VlnPlot(pbmc, features = c("NKG7", "PF4", "CD79A"), log = TRUE)
+
+```
